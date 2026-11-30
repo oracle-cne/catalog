@@ -7,7 +7,7 @@
 
 Name:		%{_name}-container-image
 Version:	2.0.0
-Release:	35%{?dist}
+Release:	36%{?dist}
 Summary:	An on-disk Helm chart repository
 
 Group:		Development/Tools
