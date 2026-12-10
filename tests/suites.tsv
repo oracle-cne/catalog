@@ -1,4 +1,5 @@
 # application	suite	version option	extra option	extra value
+cert-manager	cert-manager	--cert-manager-version	-	-
 csi-driver-nfs	csi-driver-nfs	--nfs-csi-version	-	-
 fluent-operator	fluent-operator	--fluent-operator-version	-	-
 rook	rook	--rook-version	-	-

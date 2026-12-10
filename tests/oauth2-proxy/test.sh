@@ -34,6 +34,7 @@ DEX_HOST="dex.oauth2-proxy.test"
 NODE_READY_TIMEOUT_SECONDS=1200
 ROLLOUT_TIMEOUT="600s"
 LOAD_BALANCER_TIMEOUT_SECONDS=300
+SMOKE_TEST_TIMEOUT_SECONDS=60
 
 OCNE_BIN="${OCNE_BIN:-ocne}"
 KUBECTL_BIN="${KUBECTL_BIN:-kubectl}"
@@ -461,17 +462,39 @@ wait_for_load_balancer_ip() {
 }
 
 smoke_test() {
-  local load_balancer_ip="$1" status location
+  local load_balancer_ip="$1" ingress deadline remaining request_timeout response
+  local status="<missing>" location=""
+  local expected_redirect="http://${APP_HOST}/oauth2/start"
   log "Checking that the protected nginx endpoint redirects unauthenticated traffic to oauth2-proxy and Dex"
-  status="$("$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" -n "$APP_NAMESPACE" get ingress nginx -o name)"
-  [[ "$status" == "ingress.networking.k8s.io/nginx" ]] || die "protected nginx Ingress was not created"
-  if command -v curl >/dev/null 2>&1; then
-    location="$(curl --silent --show-error --noproxy '*' --max-time 20 --resolve "${APP_HOST}:80:${load_balancer_ip}" -D - -o /dev/null "http://${APP_HOST}/" | awk 'BEGIN { IGNORECASE=1 } /^location:/ { print $2; exit }' | tr -d '\r')"
-    [[ "$location" == *"/oauth2/start"* ]] || die "nginx did not redirect unauthenticated traffic to oauth2-proxy; Location was ${location:-<missing>}"
-    log "Unauthenticated request redirects to ${location}"
-  else
+  ingress="$("$KUBECTL_BIN" --kubeconfig "$KUBECONFIG_PATH" -n "$APP_NAMESPACE" get ingress nginx -o name)"
+  [[ "$ingress" == "ingress.networking.k8s.io/nginx" ]] || die "protected nginx Ingress was not created"
+  if ! command -v curl >/dev/null 2>&1; then
     log "curl is unavailable; skipping the HTTP redirect assertion"
+    return
   fi
+
+  deadline=$((SECONDS + SMOKE_TEST_TIMEOUT_SECONDS))
+  log "Waiting up to ${SMOKE_TEST_TIMEOUT_SECONDS}s for HTTP 302 to ${expected_redirect}"
+  while (( SECONDS < deadline )); do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    request_timeout=$((remaining < 5 ? remaining : 5))
+    if response="$(curl --silent --show-error --noproxy '*' --max-time "$request_timeout" \
+        --resolve "${APP_HOST}:80:${load_balancer_ip}" --output /dev/null \
+        --write-out '%{http_code} %{redirect_url}\n' "http://${APP_HOST}/")"; then
+      read -r status location <<< "$response"
+      if [[ "$status" == 302 && "${location%%\?*}" == "$expected_redirect" ]]; then
+        log "Unauthenticated request received HTTP 302 and redirects to ${location}"
+        return
+      fi
+    else
+      status="unavailable (curl exit $?)"
+      location=""
+    fi
+    log "Waiting for redirect; HTTP status ${status}, Location ${location:-<missing>}"
+    if (( SECONDS < deadline )); then sleep 1; fi
+  done
+  die "timed out after ${SMOKE_TEST_TIMEOUT_SECONDS}s waiting for the OAuth2 redirect; last HTTP status ${status}, Location ${location:-<missing>}"
 }
 
 print_summary() {
