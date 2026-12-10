@@ -117,20 +117,6 @@ apply_extra_file_yqs() {
 
 trap cleanup_temp_dirs EXIT
 
-is_git_chart_repo() {
-	[[ "$1" == git://* ]]
-}
-
-is_chart_path_in_git_source() {
-	CHART_PATH="$1"
-
-	if [ "$GIT_CHARTS_PATH" = "." ]; then
-		[ "$CHART_PATH" = "Chart.yaml" ] || [[ "$CHART_PATH" == */Chart.yaml ]]
-	else
-		[ "$CHART_PATH" = "${GIT_CHARTS_PATH}/Chart.yaml" ] || [[ "$CHART_PATH" == "${GIT_CHARTS_PATH}"/*/Chart.yaml ]]
-	fi
-}
-
 version_without_v_prefix() {
 	echo "$1" | sed 's/^v//'
 }
@@ -149,95 +135,6 @@ app_versions_match() {
 	[ "$REQUESTED_APP_VERSION" = "$FOUND_APP_VERSION" ]
 }
 
-normalize_git_clone_url() {
-	GIT_URL="$1"
-
-	if [[ "$GIT_URL" == *"://"* ]] || [[ "$GIT_URL" =~ ^[^/]+@[^:]+:.+ ]]; then
-		printf "%s" "$GIT_URL"
-	else
-		printf "https://%s" "$GIT_URL"
-	fi
-}
-
-parse_git_chart_repo() {
-	GIT_REPO_SPEC="${1#git://}"
-	GIT_REPO_URL="${GIT_REPO_SPEC%:*}"
-	GIT_CHARTS_PATH="${GIT_REPO_SPEC##*:}"
-
-	echo "Parsing Git chart source specification ${1}"
-	if [ "$GIT_REPO_URL" = "$GIT_REPO_SPEC" ] || [ -z "$GIT_REPO_URL" ] || [ -z "$GIT_CHARTS_PATH" ]; then
-		echo "Git chart source must use git://<git url>:<path to charts>"
-		exit 1
-	fi
-
-	if [[ "$GIT_CHARTS_PATH" == /* ]] || [[ "$GIT_CHARTS_PATH" == ".." ]] || [[ "$GIT_CHARTS_PATH" == ../* ]] || [[ "$GIT_CHARTS_PATH" == */.. ]] || [[ "$GIT_CHARTS_PATH" == */../* ]]; then
-		echo "Git chart path '${GIT_CHARTS_PATH}' must be a relative path inside the cloned repository"
-		exit 1
-	fi
-	GIT_CHARTS_PATH="${GIT_CHARTS_PATH%/}"
-
-	GIT_CLONE_URL=$(normalize_git_clone_url "$GIT_REPO_URL")
-	echo "Resolved Git clone URL ${GIT_CLONE_URL}"
-	echo "Resolved Git chart path ${GIT_CHARTS_PATH}"
-}
-
-parse_github_repo() {
-	GITHUB_OWNER=""
-	GITHUB_REPO=""
-	GITHUB_URL="$1"
-
-	if [[ "$GITHUB_URL" =~ ^https?://github\.com/([^/]+)/([^/?#]+)(\.git)?/?$ ]]; then
-		GITHUB_OWNER="${BASH_REMATCH[1]}"
-		GITHUB_REPO="${BASH_REMATCH[2]}"
-	elif [[ "$GITHUB_URL" =~ ^ssh://git@github\.com/([^/]+)/([^/?#]+)(\.git)?/?$ ]]; then
-		GITHUB_OWNER="${BASH_REMATCH[1]}"
-		GITHUB_REPO="${BASH_REMATCH[2]}"
-	elif [[ "$GITHUB_URL" =~ ^git@github\.com:([^/]+)/([^/]+)(\.git)?$ ]]; then
-		GITHUB_OWNER="${BASH_REMATCH[1]}"
-		GITHUB_REPO="${BASH_REMATCH[2]}"
-	elif [[ "$GITHUB_URL" =~ ^github\.com/([^/]+)/([^/?#]+)(\.git)?/?$ ]]; then
-		GITHUB_OWNER="${BASH_REMATCH[1]}"
-		GITHUB_REPO="${BASH_REMATCH[2]}"
-	else
-		return 1
-	fi
-
-	GITHUB_REPO="${GITHUB_REPO%.git}"
-	echo "Resolved GitHub repository ${GITHUB_OWNER}/${GITHUB_REPO}"
-}
-
-github_api_url() {
-	GITHUB_API_BASE="${GITHUB_API_URL:-https://api.github.com}"
-	printf "%s/%s" "${GITHUB_API_BASE%/}" "${1#/}"
-}
-
-github_api_get_json() {
-	GITHUB_API_PATH="$1"
-	shift
-	GITHUB_XTRACE_ENABLED=""
-	if [[ "$-" == *x* ]]; then
-		GITHUB_XTRACE_ENABLED=1
-		set +x
-	fi
-	GITHUB_CURL_ARGS=(
-		-L --fail -sS
-		-H "Accept: application/vnd.github+json"
-		-H "X-GitHub-Api-Version: 2026-03-10"
-	)
-	if [ -n "${GITHUB_TOKEN:-}" ]; then
-		GITHUB_CURL_ARGS+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
-	elif [ -n "${GH_TOKEN:-}" ]; then
-		GITHUB_CURL_ARGS+=(-H "Authorization: Bearer ${GH_TOKEN}")
-	fi
-
-	GITHUB_RESPONSE=$(curl "${GITHUB_CURL_ARGS[@]}" "$@" "$(github_api_url "$GITHUB_API_PATH")")
-	GITHUB_STATUS="$?"
-	printf "%s" "$GITHUB_RESPONSE"
-	if [ -n "$GITHUB_XTRACE_ENABLED" ]; then
-		set -x
-	fi
-	return "$GITHUB_STATUS"
-}
 
 github_api_get_raw_url() {
 	GITHUB_RAW_URL="$1"
@@ -311,86 +208,9 @@ record_github_chart_candidate() {
 	CHART_VERSION="$GITHUB_CANDIDATE_CHART_VERSION"
 }
 
-github_blob_content() {
-	GITHUB_BLOB_SHA="$1"
-	GITHUB_BLOB_RESPONSE=$(github_api_get_json "/repos/${GITHUB_OWNER}/${GITHUB_REPO}/git/blobs/${GITHUB_BLOB_SHA}")
-	if [ "$?" != "0" ]; then
-		echo "Could not fetch GitHub blob ${GITHUB_BLOB_SHA} from ${GITHUB_OWNER}/${GITHUB_REPO}"
-		exit 1
-	fi
-
-	GITHUB_BLOB_ENCODING=$(echo "$GITHUB_BLOB_RESPONSE" | yq -p=json -r '.encoding // ""')
-	GITHUB_BLOB_DATA=$(echo "$GITHUB_BLOB_RESPONSE" | yq -p=json -r '.content // ""')
-	if [ "$GITHUB_BLOB_ENCODING" = "base64" ]; then
-		printf "%s" "$GITHUB_BLOB_DATA" | tr -d '\n' | base64 -d
-	elif [ -z "$GITHUB_BLOB_ENCODING" ] || [ "$GITHUB_BLOB_ENCODING" = "utf-8" ]; then
-		printf "%s" "$GITHUB_BLOB_DATA"
-	else
-		echo "Unsupported GitHub blob encoding ${GITHUB_BLOB_ENCODING} for ${GITHUB_BLOB_SHA}"
-		exit 1
-	fi
-}
-
-search_github_branch_trees_for_chart() {
-	echo "Searching GitHub branch trees for ${CHART}@${APP_VERSION} under ${GIT_CHARTS_PATH}"
-	GITHUB_BRANCH_PAGE=1
-
-	while true; do
-		GITHUB_BRANCH_RESPONSE=$(github_api_get_json "/repos/${GITHUB_OWNER}/${GITHUB_REPO}/branches" --get --data-urlencode "per_page=100" --data-urlencode "page=${GITHUB_BRANCH_PAGE}")
-		if [ "$?" != "0" ]; then
-			echo "Could not list GitHub branches for ${GITHUB_OWNER}/${GITHUB_REPO}"
-			exit 1
-		fi
-
-		GITHUB_NUM_BRANCHES=$(echo "$GITHUB_BRANCH_RESPONSE" | yq -p=json '. // [] | length')
-		if [ "$GITHUB_NUM_BRANCHES" -eq 0 ]; then
-			break
-		fi
-		GITHUB_BRANCHES=$(echo "$GITHUB_BRANCH_RESPONSE" | yq -p=json -r '.[] | [(.name // ""), (.commit.sha // "")] | @tsv')
-
-		while IFS=$'\t' read -r GITHUB_BRANCH_NAME GITHUB_BRANCH_SHA; do
-			if [ -z "$GITHUB_BRANCH_NAME" ] && [ -z "$GITHUB_BRANCH_SHA" ]; then
-				continue
-			fi
-
-			if [ -z "$GITHUB_BRANCH_NAME" ] || [ -z "$GITHUB_BRANCH_SHA" ]; then
-				echo "Skipping GitHub branch entry: missing name or commit SHA"
-				continue
-			fi
-
-			echo "Inspecting GitHub branch ${GITHUB_BRANCH_NAME}"
-			GITHUB_TREE_RESPONSE=$(github_api_get_json "/repos/${GITHUB_OWNER}/${GITHUB_REPO}/git/trees/${GITHUB_BRANCH_SHA}" --get --data-urlencode "recursive=1")
-			if [ "$?" != "0" ]; then
-				echo "Could not inspect GitHub tree for ${GITHUB_BRANCH_NAME}"
-				exit 1
-			fi
-
-			GITHUB_TREE_CHARTS=$(echo "$GITHUB_TREE_RESPONSE" | yq -p=json -r '.tree // [] | .[] | select(.type == "blob" and (.path == "Chart.yaml" or (.path | test("/Chart\\.yaml$")))) | [(.path // ""), (.sha // "")] | @tsv')
-			while IFS=$'\t' read -r GITHUB_TREE_PATH GITHUB_TREE_SHA; do
-				if [ -z "$GITHUB_TREE_PATH" ] && [ -z "$GITHUB_TREE_SHA" ]; then
-					continue
-				fi
-
-				if [ -z "$GITHUB_TREE_PATH" ] || [ -z "$GITHUB_TREE_SHA" ]; then
-					echo "Skipping GitHub tree entry in ${GITHUB_BRANCH_NAME}: missing path or blob SHA"
-					continue
-				fi
-
-				if is_chart_path_in_git_source "$GITHUB_TREE_PATH"; then
-					GITHUB_TREE_CHART=$(github_blob_content "$GITHUB_TREE_SHA")
-					record_github_chart_candidate "$GITHUB_BRANCH_NAME" "$GITHUB_TREE_PATH" "$GITHUB_TREE_CHART"
-					if [ "$GITHUB_MATCH_COUNT" -gt 1 ]; then
-						return
-					fi
-				fi
-			done <<< "$GITHUB_TREE_CHARTS"
-		done <<< "$GITHUB_BRANCHES"
-
-		if [ "$GITHUB_NUM_BRANCHES" -lt 100 ]; then
-			break
-		fi
-		GITHUB_BRANCH_PAGE=$((GITHUB_BRANCH_PAGE+1))
-	done
+record_requested_github_chart() {
+	record_github_chart_candidate "$@"
+	[ "$GITHUB_MATCH_COUNT" -le 1 ]
 }
 
 discover_github_chart_branch() {
@@ -454,7 +274,7 @@ discover_github_chart_branch() {
 
 	if [ "$GITHUB_MATCH_COUNT" -eq 0 ]; then
 		echo "No matching GitHub Chart.yaml found on default branch ${GITHUB_DEFAULT_BRANCH}; searching branch trees"
-		search_github_branch_trees_for_chart
+		search_github_branch_trees_for_chart record_requested_github_chart || exit 1
 	fi
 
 	if [ "$GITHUB_MATCH_COUNT" -gt 1 ]; then
@@ -908,56 +728,6 @@ normalize_app_version() {
 	APP_VERSION=$(echo "${APP_VERSION}" | sed 's/^v//')
 }
 
-normalize_catalog_version() {
-	printf "%s" "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^v//'
-}
-
-get_catalog_version_values_yq() {
-	if ! yq -e '.catalogVersionFromValues' "$TEMPLATE_FILE" > /dev/null 2>&1; then
-		echo ""
-		return
-	fi
-
-	CATALOG_VERSION_CONFIG_TAG=$(yq -r '.catalogVersionFromValues | tag' "$TEMPLATE_FILE")
-	if [ "$CATALOG_VERSION_CONFIG_TAG" = "!!map" ]; then
-		yq -r '.catalogVersionFromValues.yq // .catalogVersionFromValues.field // ""' "$TEMPLATE_FILE"
-	else
-		yq -r '.catalogVersionFromValues // ""' "$TEMPLATE_FILE"
-	fi
-}
-
-catalog_version_from_values_enabled() {
-	CATALOG_VERSION_VALUES_YQ=$(get_catalog_version_values_yq)
-	[ -n "$CATALOG_VERSION_VALUES_YQ" ] && [ "$CATALOG_VERSION_VALUES_YQ" != "null" ]
-}
-
-read_catalog_version_from_values_file() {
-	VALUES_FILE="$1"
-	CATALOG_VERSION_VALUES_YQ=$(get_catalog_version_values_yq)
-	if [ -z "$CATALOG_VERSION_VALUES_YQ" ] || [ "$CATALOG_VERSION_VALUES_YQ" = "null" ]; then
-		return 1
-	fi
-
-	RAW_CATALOG_VERSION=$(yq -r "(${CATALOG_VERSION_VALUES_YQ}) // \"\"" "$VALUES_FILE")
-	STATUS="$?"
-	if [ "$STATUS" != "0" ]; then
-		echo "Could not read catalog version from ${VALUES_FILE} using yq expression: ${CATALOG_VERSION_VALUES_YQ}"
-		exit "$STATUS"
-	fi
-
-	RAW_CATALOG_VERSION=$(printf "%s" "$RAW_CATALOG_VERSION" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
-	if [ -z "$RAW_CATALOG_VERSION" ] || [ "$RAW_CATALOG_VERSION" = "null" ]; then
-		echo "Catalog version expression produced no value for ${APP}: ${CATALOG_VERSION_VALUES_YQ}"
-		exit 1
-	fi
-	if printf "%s" "$RAW_CATALOG_VERSION" | grep -q '[[:space:]]'; then
-		echo "Catalog version expression must produce exactly one scalar version for ${APP}: ${RAW_CATALOG_VERSION}"
-		exit 1
-	fi
-
-	normalize_catalog_version "$RAW_CATALOG_VERSION"
-}
-
 resolve_chart_version_from_values() {
 	if ! catalog_version_from_values_enabled; then
 		return 1
@@ -1021,24 +791,6 @@ set_app_version_from_pulled_chart_values() {
 	echo "Setting catalog app version, chart version, and output directory version for ${APP} from pulled values.yaml: ${RESOLVED_APP_VERSION}"
 	APP_VERSION="$RESOLVED_APP_VERSION"
 	normalize_app_version
-}
-
-normalize_github_repo_url() {
-	RAW_GITHUB_REPO_URL="$1"
-
-	if [[ "$RAW_GITHUB_REPO_URL" == git@github.com:* ]]; then
-		RAW_GITHUB_REPO_URL="https://github.com/${RAW_GITHUB_REPO_URL#git@github.com:}"
-	fi
-
-	RAW_GITHUB_REPO_URL="${RAW_GITHUB_REPO_URL%.git}"
-	RAW_GITHUB_REPO_URL="${RAW_GITHUB_REPO_URL%/}"
-
-	if [[ "$RAW_GITHUB_REPO_URL" != https://github.com/*/* ]]; then
-		echo "GitHub release templates require a GitHub repository URL, got '${RAW_GITHUB_REPO_URL}'"
-		exit 1
-	fi
-
-	echo "$RAW_GITHUB_REPO_URL"
 }
 
 copy_optional_chart_metadata() {
@@ -1366,6 +1118,97 @@ EOF
 	return 1
 }
 
+dependency_has_catalog_app() {
+	local dependency_name="$1"
+	local chart_file
+	if [ -f "$ROOT_DIR/templates/${dependency_name}/template.yaml" ]; then
+		return 0
+	fi
+
+	for chart_file in "$ROOT_DIR/charts/${dependency_name}-"*/Chart.yaml; do
+		if [ -f "$chart_file" ] && [ "$(yq -r '.name' "$chart_file")" = "$dependency_name" ]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+generate_embedded_dependency() (
+	# Isolate the shared generator's variables and working directory from its parent.
+	local dependency_name="$1"
+	local dependency_repo="$2"
+	local dependency_version="$3"
+	local work_dir source_dir
+	work_dir=$(mktemp -d) || exit 1
+	TEMP_DIRS="$work_dir"
+	trap cleanup_temp_dirs EXIT
+	TEMPLATE_FILE="$ROOT_DIR/templates/embedded/${dependency_name}/template.yaml"
+	APP="$dependency_name"
+
+	echo "Preparing embedded dependency ${APP}@${dependency_version} from ${dependency_repo}"
+	if [ -z "$dependency_repo" ]; then
+		if [ -d "charts/$APP" ]; then
+			cp -R "charts/$APP" "$work_dir/$APP" || exit 1
+		elif [ -f "charts/${APP}-${dependency_version}.tgz" ]; then
+			echo "Unpacking embedded dependency charts/${APP}-${dependency_version}.tgz"
+			tar -xzf "charts/${APP}-${dependency_version}.tgz" -C "$work_dir" || exit 1
+		else
+			echo "Could not find embedded dependency ${APP}@${dependency_version}"
+			exit 1
+		fi
+	elif [[ "$dependency_repo" == file://* ]]; then
+		cp -R "${dependency_repo#file://}" "$work_dir/$APP" || exit 1
+	else
+		case "$dependency_repo" in
+			oci://*) source_dir="${dependency_repo%/}/$APP" ;;
+			@*) source_dir="${dependency_repo#@}/$APP" ;;
+			alias:*) source_dir="${dependency_repo#alias:}/$APP" ;;
+			*) source_dir="$APP" ;;
+		esac
+		local pull_args=("$source_dir" --version "$dependency_version" --untar --untardir "$work_dir")
+		if [[ "$dependency_repo" != oci://* && "$dependency_repo" != @* && "$dependency_repo" != alias:* ]]; then
+			pull_args+=(--repo "$dependency_repo")
+		fi
+		helm pull "${pull_args[@]}" || exit 1
+	fi
+
+	(
+		cd "$work_dir/$APP" || exit 1
+		APP_VERSION=$(yq -r '.appVersion // .version' Chart.yaml) || exit 1
+		normalize_app_version
+		ICON=$(yq -r '.icon // ""' "$TEMPLATE_FILE") || exit 1
+		echo "Applying embedded template ${TEMPLATE_FILE} to ${APP}-${APP_VERSION}"
+		apply_chart_template || exit 1
+		echo "Bundling nested dependencies for embedded chart ${APP}"
+		helm dependency update . || exit 1
+		if yq -e '[.dependencies[]? | select(.repository | test("^file://"))] | length > 0' Chart.yaml > /dev/null; then
+			echo "Retaining bundled local dependencies inside embedded chart ${APP}"
+			local nested_name nested_version
+			while IFS=$'\t' read -r nested_name nested_version; do
+				echo "Unpacking bundled local dependency ${nested_name}@${nested_version}"
+				rm -rf "charts/$nested_name" || exit 1
+				tar -xzf "charts/${nested_name}-${nested_version}.tgz" -C charts || exit 1
+				rm -f "charts/${nested_name}-${nested_version}.tgz" || exit 1
+			done < <(yq -r '.dependencies[] | select(.repository | test("^file://")) | [.name, .version] | @tsv' Chart.yaml)
+			yq -i '(.dependencies[] | select(.repository | test("^file://"))).repository = ""' Chart.yaml || exit 1
+			helm dependency update . || exit 1
+		fi
+	) || exit 1
+
+	# Remove upstream copies so Helm cannot load both adapted and unadapted charts.
+	mkdir -p charts || exit 1
+	rm -rf "charts/$APP" || exit 1
+	local archive
+	for archive in "charts/${APP}-"*.tgz; do
+		if [ -f "$archive" ] && [ "$(helm show chart "$archive" | yq -r '.name')" = "$APP" ]; then
+			echo "Removing upstream embedded archive ${archive}"
+			rm -f "$archive" || exit 1
+		fi
+	done
+	mv "$work_dir/$APP" "charts/$APP" || exit 1
+	echo "Embedded dependency ${APP} prepared in ${PWD}/charts/${APP}"
+)
+
 process_chart_dependencies() {
 	TEMPLATE_SKIP_DEPENDENCIES_TYPE=$(yq -r '.skipDependencies | type' "$TEMPLATE_FILE")
 	SKIP_ALL_DEPENDENCIES=false
@@ -1436,6 +1279,19 @@ EOF
 			exit 1
 		fi
 
+		if ! dependency_is_configured_to_skip "$DEP_NAME" && [ -f "$ROOT_DIR/templates/embedded/$DEP_NAME/template.yaml" ]; then
+			if [ -z "$DEP_CHART_VERSION" ]; then
+				echo "Embedded dependency ${DEP_NAME} does not define a chart version"
+				exit 1
+			fi
+			generate_embedded_dependency "$DEP_NAME" "$DEP_REPO" "$DEP_CHART_VERSION" || exit 1
+			DEP_EMBEDDED_VERSION=$(yq -r '.version' "charts/$DEP_NAME/Chart.yaml") || exit 1
+			echo "Retaining adapted ${DEP_NAME}@${DEP_EMBEDDED_VERSION} inside ${APP}; disabling upstream replacement during packaging"
+			DEP_EMBEDDED_VERSION="$DEP_EMBEDDED_VERSION" yq -i ".dependencies[$DEP_INDEX].repository = \"\" | .dependencies[$DEP_INDEX].version = strenv(DEP_EMBEDDED_VERSION)" Chart.yaml || exit 1
+			DEP_INDEX=$((DEP_INDEX+1))
+			continue
+		fi
+
 		if [ -z "$DEP_REPO" ] || [[ "$DEP_REPO" == file://* ]]; then
 			echo "Skipping local dependency ${DEP_NAME} with repository '${DEP_REPO}'"
 			DEP_INDEX=$((DEP_INDEX+1))
@@ -1453,10 +1309,16 @@ EOF
 			exit 1
 		fi
 
+		if ! dependency_has_catalog_app "$DEP_NAME"; then
+			echo "Dependency ${DEP_NAME} has no catalog application; retaining ${DEP_REPO}@${DEP_CHART_VERSION} for helm package --dependency-update to bundle"
+			DEP_INDEX=$((DEP_INDEX+1))
+			continue
+		fi
+
 		resolve_dependency_app_version "$DEP_NAME" "$DEP_REPO" "$DEP_CHART_VERSION"
 		generate_dependency_chart "$DEP_NAME" "$DEP_RESOLVED_APP_VERSION" "$DEP_RESOLVED_CHART_VERSION"
 
-		DEP_LOCAL_REPO="file://../${DEP_NAME}-${DEP_RESOLVED_APP_VERSION}"
+		DEP_LOCAL_REPO="file://$(realpath --relative-to="$PWD" "$ROOT_DIR/charts/${DEP_NAME}-${DEP_RESOLVED_APP_VERSION}")"
 		echo "Rewriting dependency ${DEP_NAME} to ${DEP_LOCAL_REPO}@${DEP_RESOLVED_APP_VERSION}"
 		DEP_LOCAL_REPO="$DEP_LOCAL_REPO" \
 		DEP_RESOLVED_APP_VERSION="$DEP_RESOLVED_APP_VERSION" \
@@ -1473,6 +1335,10 @@ list_template_apps() {
 }
 
 resolve_app_pattern() {
+	if [[ "$APP_PATTERN" == embedded/* ]]; then
+		echo "Embedded dependency templates are generated through their parent application"
+		exit 1
+	fi
 	if [ -z "$APP_PATTERN" ]; then
 		echo "Usage: $0 APPLICATION_OR_PATTERN APP_VERSION [KUBE_VERSION]"
 		exit 1
@@ -1527,7 +1393,87 @@ EOF
 	exit 0
 }
 
+apply_chart_template() {
+	yq -i ".version = \"$APP_VERSION\"" Chart.yaml || return 1
+	yq -i ".appVersion = \"$APP_VERSION\"" Chart.yaml || return 1
+	if [ -n "$ICON" ] && [ "$ICON" != "null" ]; then
+		yq -i ".icon = \"icons/$ICON\"" Chart.yaml || return 1
+	fi
+	set_chart_kube_version || return 1
+	yq -i ".name = \"$APP\"" Chart.yaml || return 1
+	sanitize_chart_readme || return 1
+	merge_crd_charts || return 1
+
+	if yq -e '.extraChartYqs' "$TEMPLATE_FILE" > /dev/null 2>&1; then
+		yq -r -0 '.extraChartYqs[]' "$TEMPLATE_FILE" | xargs -0 -I{} yq -i {} Chart.yaml || return 1
+	fi
+
+	process_chart_dependencies || return 1
+
+	TRANSFORMS=$(yq -r '(.transforms // {}) | keys | .[]' "$TEMPLATE_FILE")
+	for xform in $TRANSFORMS; do
+		if yq -e ".transforms.\"$xform\".extraImages" "$TEMPLATE_FILE" > /dev/null 2>&1; then
+			yq -r -0 ".transforms.\"$xform\".extraImages | .[]" "$TEMPLATE_FILE" | xargs -0 -I{} sed -i "1s;^;# extra-image: {}\n;" templates/$xform
+		fi
+
+		TEXT=$(yq -re ".transforms.\"$xform\".prepend" "$TEMPLATE_FILE" 2>/dev/null)
+		if [ "$?" != "0" ]; then
+			continue
+		fi
+		FILE=$(cat templates/$xform)
+		printf "%s\n%s" "$TEXT" "$FILE" > templates/$xform
+	done
+
+	if yq -e '((.values // {}) | length) > 0' "$TEMPLATE_FILE" > /dev/null 2>&1; then
+		yq '.values' "$TEMPLATE_FILE" > vals.tmp
+		update_values_yaml_with_yq '. *= load("vals.tmp")'
+		rm vals.tmp
+	else
+		echo "No values.yaml merge defined for ${APP}"
+	fi
+	apply_extra_values_yqs || return 1
+	apply_extra_file_yqs || return 1
+	apply_template_patches || return 1
+
+	IMAGES=""
+	LATEST_IMAGES=""
+
+	process_image_tags() {
+		LIST_NAME="$1"
+		TAG_MODE="$2"
+		NUM_IMAGES=$(yq ".${LIST_NAME} | length" "$TEMPLATE_FILE")
+		NUM_IMAGES=$((NUM_IMAGES-1))
+
+		for i in $(seq 0 $NUM_IMAGES); do
+			REG_PATH=$(yq ".${LIST_NAME}[$i].name" "$TEMPLATE_FILE")
+			REG=$(yq "$REG_PATH" values.yaml)
+			IMAGE="$REGISTRY/$REG"
+
+			if [ "$TAG_MODE" = "appVersion" ]; then
+				TAG_PREFIX=$(yq -r ".${LIST_NAME}[$i].prefix // \"v\"" "$TEMPLATE_FILE")
+				TAG="${TAG_PREFIX}${APP_VERSION}"
+				echo "using app version for $IMAGE: $TAG"
+			elif [ "$TAG_MODE" = "latest" ]; then
+				TAG=$(skopeo list-tags "docker://$IMAGE" | yq .Tags[] | grep -v -e '-amd64' | grep -v -e '-arm64' | sort -V | tail -1)
+				echo "latest for $IMAGE: $TAG"
+				LATEST_IMAGES=$(echo "$LATEST_IMAGES"; echo "${IMAGE}:${TAG}")
+			else
+				echo "Unsupported tag mode \"$TAG_MODE\" for $IMAGE"
+				exit 1
+			fi
+
+			TAG_PATH=$(yq ".${LIST_NAME}[$i].tag" "$TEMPLATE_FILE")
+			update_values_yaml_with_yq "$TAG_PATH = \"$TAG\""
+			IMAGES=$(echo "$IMAGES"; echo "${IMAGE}:${TAG}")
+		done
+	}
+
+	process_image_tags images appVersion
+	process_image_tags latestImages latest
+}
+
 resolve_app_pattern
+source "$(dirname "${BASH_SOURCE[0]}")/chart-sources.sh" || exit 1
 
 APPLICATION_DEPENDENCIES=$(catalog_resolve_application_dependencies "$TEMPLATE_FILE" "${APP_VERSION#v}") || exit 1
 ensure_application_dependencies "$APP" "${APP_VERSION#v}" || exit 1
@@ -1571,7 +1517,7 @@ else
 	if [ -z "$CHART_VERSION" ] || [ "$CHART_VERSION" = "null" ]; then
 		# If the chart version is not specified, then search
 		# the repo by app version.
-		CHART_DESCS=$(helm search repo "${REPO_NAME}/${CHART}" --versions -o yaml)
+		CHART_DESCS=$(list_helm_chart_versions "${REPO_NAME}/${CHART}")
 		CHART_NAME="${REPO_NAME}/${CHART}"
 		CHART_VERSION=$(printf "%s" "$CHART_DESCS" | APP_VERSION="$APP_VERSION" CHART_NAME="$CHART_NAME" yq -r '.[] | select((.app_version == strenv(APP_VERSION) or .app_version == ("v" + strenv(APP_VERSION))) and .name == strenv(CHART_NAME)) | .version' | head -n 1)
 		if [ -z "$CHART_VERSION" ] || [ "$CHART_VERSION" = "null" ]; then
@@ -1614,81 +1560,8 @@ else
 fi
 pushd "${APP}-${APP_VERSION}"
 
-yq -i ".version = \"$APP_VERSION\"" Chart.yaml
-yq -i ".appVersion = \"$APP_VERSION\"" Chart.yaml
-yq -i ".icon = \"icons/$ICON\"" Chart.yaml
-set_chart_kube_version
-yq -i ".name = \"$APP\"" Chart.yaml
-sanitize_chart_readme
-merge_crd_charts
-
-if yq -e '.extraChartYqs' "$TEMPLATE_FILE" > /dev/null 2>&1; then
-	yq -r -0 '.extraChartYqs[]' "$TEMPLATE_FILE" | xargs -0 -I{} yq -i {} Chart.yaml
-fi
-
-process_chart_dependencies
-
-TRANSFORMS=$(yq -r '(.transforms // {}) | keys | .[]' "$TEMPLATE_FILE")
-for xform in $TRANSFORMS; do
-	if yq -e ".transforms.\"$xform\".extraImages" "$TEMPLATE_FILE" > /dev/null 2>&1; then
-		yq -r -0 ".transforms.\"$xform\".extraImages | .[]" "$TEMPLATE_FILE" | xargs -0 -I{} sed -i "1s;^;# extra-image: {}\n;" templates/$xform
-	fi
-
-	TEXT=$(yq -re ".transforms.\"$xform\".prepend" "$TEMPLATE_FILE" 2>/dev/null)
-	if [ "$?" != "0" ]; then
-		continue
-	fi
-	FILE=$(cat templates/$xform)
-	printf "%s\n%s" "$TEXT" "$FILE" > templates/$xform
-done
-
-if yq -e '((.values // {}) | length) > 0' "$TEMPLATE_FILE" > /dev/null 2>&1; then
-	yq '.values' "$TEMPLATE_FILE" > vals.tmp
-	update_values_yaml_with_yq '. *= load("vals.tmp")'
-	rm vals.tmp
-else
-	echo "No values.yaml merge defined for ${APP}"
-fi
-apply_extra_values_yqs
-apply_extra_file_yqs
-apply_template_patches
+apply_chart_template || exit 1
 record_application_dependencies Chart.yaml || exit 1
-
-IMAGES=""
-LATEST_IMAGES=""
-
-process_image_tags() {
-	LIST_NAME="$1"
-	TAG_MODE="$2"
-	NUM_IMAGES=$(yq ".${LIST_NAME} | length" "$TEMPLATE_FILE")
-	NUM_IMAGES=$((NUM_IMAGES-1))
-
-	for i in $(seq 0 $NUM_IMAGES); do
-		REG_PATH=$(yq ".${LIST_NAME}[$i].name" "$TEMPLATE_FILE")
-		REG=$(yq "$REG_PATH" values.yaml)
-		IMAGE="$REGISTRY/$REG"
-
-		if [ "$TAG_MODE" = "appVersion" ]; then
-			TAG_PREFIX=$(yq -r ".${LIST_NAME}[$i].prefix // \"v\"" "$TEMPLATE_FILE")
-			TAG="${TAG_PREFIX}${APP_VERSION}"
-			echo "using app version for $IMAGE: $TAG"
-		elif [ "$TAG_MODE" = "latest" ]; then
-			TAG=$(skopeo list-tags "docker://$IMAGE" | yq .Tags[] | grep -v -e '-amd64' | grep -v -e '-arm64' | sort -V | tail -1)
-			echo "latest for $IMAGE: $TAG"
-			LATEST_IMAGES=$(echo "$LATEST_IMAGES"; echo "${IMAGE}:${TAG}")
-		else
-			echo "Unsupported tag mode \"$TAG_MODE\" for $IMAGE"
-			exit 1
-		fi
-
-		TAG_PATH=$(yq ".${LIST_NAME}[$i].tag" "$TEMPLATE_FILE")
-		update_values_yaml_with_yq "$TAG_PATH = \"$TAG\""
-		IMAGES=$(echo "$IMAGES"; echo "${IMAGE}:${TAG}")
-	done
-}
-
-process_image_tags images appVersion
-process_image_tags latestImages latest
 
 
 popd # APP-APP_VERSION
