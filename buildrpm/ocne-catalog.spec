@@ -3,7 +3,7 @@
 
 Name:		ocne-catalog
 Version:	2.0.0
-Release:	36%{?dist}
+Release:	37%{?dist}
 Summary:	An on-disk Helm chart repository
 
 Group:		Development/Tools
@@ -37,6 +37,9 @@ cp -ap olm/icons/* %{buildroot}/opt/icons
 /opt/icons
 
 %changelog
+* Tue Dec 15 2026 Oracle Cloud Native Environment Authors <noreply@oracle.com> - 2.0.0-37
+- Add Dex 2.46.0 to the catalog
+
 * Thu Nov 26 2026 Daniel Krasinski <daniel.krasinski@oracle.com> - 2.0.0-36
 - Update ingress-nginx container image
 - Add Istio 1.30.7

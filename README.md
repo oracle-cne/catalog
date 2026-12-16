@@ -25,7 +25,7 @@ installing the `ocne-catalog` chart.
 | CSI Driver for oVirt                                | ovirt-csi-driver            | 4.21.1<br>4.21.0<br>4.20.0                                           |
 | CSI NFS Driver for Kubernetes                       | csi-driver-nfs              | 4.13.4<br>4.13.1<br>4.12.1<br>4.11.0 |
 | Ceph CSI Operator                                   | ceph-csi-operator           | 0.6.0 |
-| Dex                                                 | dex                         | 2.45.1<br>2.44.0<br>2.43.1<br>2.39.1                                           |
+| Dex                                                 | dex                         | 2.46.0<br>2.45.1<br>2.44.0<br>2.43.1<br>2.39.1 |
 | ExternalIP Webhook                                  | externalip-webhook          | 1.0.0                                                                |
 | Flannel                                             | flannel                     | 2.0.0<br>0.22.3                                                      |
 | Fluent Operator                                     | fluent-operator             | 3.10.0<br>3.6.0<br>3.4.0<br>3.2.0 |
