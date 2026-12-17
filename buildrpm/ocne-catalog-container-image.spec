@@ -2,12 +2,13 @@
 %global _buildhost          build-ol%{?oraclelinux}-%{?_arch}.oracle.com
 %global registry container-registry.oracle.com/olcne
 %global _name ocne-catalog
-%global rpm_name %{_name}-%{version}-%{release}.%{_build_arch}
+%global catalog_release 37%{?dist}
+%global rpm_name %{_name}-%{version}-%{catalog_release}.%{_build_arch}
 %global docker_tag %{registry}/%{_name}:v%{version}
 
 Name:		%{_name}-container-image
 Version:	2.0.0
-Release:	35%{?dist}
+Release:	36%{?dist}
 Summary:	An on-disk Helm chart repository
 
 Group:		Development/Tools
@@ -37,6 +38,9 @@ docker save -o %{_name}.tar %{docker_tag}
 %clean
 
 %changelog
+* Tue Dec 15 2026 Oracle Cloud Native Environment Authors <noreply@oracle.com> - 2.0.0-36
+- Package catalog release 37 with Dex 2.46.0
+
 * Thu Nov 26 2026 Daniel Krasinski <daniel.krasinski@oracle.com> - 2.0.0-36
 - Update ingress-nginx container image
 - Add Istio 1.30.7
