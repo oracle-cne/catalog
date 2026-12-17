@@ -602,7 +602,8 @@ update_readme_version() {
 			FS = "|"
 			OFS = "|"
 		}
-		$0 ~ /^\|/ && $3 ~ "^[[:space:]]*" app "[[:space:]]*$" {
+		!updated && $0 ~ /^\|/ && $3 ~ "^[[:space:]]*" app "[[:space:]]*$" {
+			updated = 1
 			versions = $4
 			gsub(/^[[:space:]]+|[[:space:]]+$/, "", versions)
 			numVersions = split(versions, versionList, /<br>/)
@@ -826,7 +827,8 @@ generate_github_release_crd_chart() {
 	normalize_app_version
 	GITHUB_RELEASE_WORK_DIR=""
 
-	if ! command -v helmify > /dev/null 2>&1; then
+	local renderer="${TEMPLATE_FILE%/*}/release-chart.sh"
+	if [ ! -f "$renderer" ] && ! command -v helmify > /dev/null 2>&1; then
 		fail_github_release_chart "GitHub release templates require helmify"
 	fi
 
@@ -883,7 +885,7 @@ generate_github_release_crd_chart() {
 
 	TOTAL_RESOURCE_COUNT=0
 	TOTAL_CRD_KIND_COUNT=0
-	echo "Preparing helmify input in ${HELMIFY_INPUT_FILE}"
+	echo "Preparing release resources in ${HELMIFY_INPUT_FILE}"
 
 	CRD_FILE_INDEX=0
 	while [ "$CRD_FILE_INDEX" -lt "$NUM_CRD_FILES" ]; do
@@ -923,7 +925,7 @@ generate_github_release_crd_chart() {
 		fi
 		NON_CRD_KINDS=$(yq eval-all 'select(.kind != "CustomResourceDefinition" and .kind != null) | .kind' "$DOWNLOAD_PATH")
 		if [ -n "$NON_CRD_KINDS" ]; then
-			echo "Detected non-CRD Kubernetes resource kind(s) in ${CRD_FILE_NAME}; helmify will render them under templates"
+			echo "Detected non-CRD Kubernetes resource kind(s) in ${CRD_FILE_NAME}"
 			echo "$NON_CRD_KINDS"
 		fi
 
@@ -946,20 +948,22 @@ generate_github_release_crd_chart() {
 		fail_github_release_chart "Downloaded GitHub release resources for ${APP} do not contain any CustomResourceDefinition documents"
 	fi
 
-	echo "Generating chart resources with helmify into ${HELMIFY_CHART_DIR}"
-	helmify -crd-dir -original-name "$HELMIFY_CHART_DIR" < "$HELMIFY_INPUT_FILE"
-	if [ "$?" != "0" ]; then
-		fail_github_release_chart "helmify could not generate chart resources for ${APP}"
+	if [ -f "$renderer" ]; then
+		bash "$renderer" "$HELMIFY_INPUT_FILE" "$HELMIFY_CHART_DIR" "$APP_VERSION" "$KUBE_VERSION" ||
+			fail_github_release_chart "Could not generate chart resources for ${APP}"
+	else
+		helmify -crd-dir -original-name "$HELMIFY_CHART_DIR" < "$HELMIFY_INPUT_FILE" ||
+			fail_github_release_chart "helmify could not generate chart resources for ${APP}"
 	fi
 	if [ ! -d "${HELMIFY_CHART_DIR}/crds" ]; then
-		fail_github_release_chart "helmify did not create the crds directory for ${APP}"
+		fail_github_release_chart "Chart generation did not create the crds directory for ${APP}"
 	fi
 
 	GENERATED_CRD_FILE_COUNT=$(find "${HELMIFY_CHART_DIR}/crds" -type f | wc -l)
 	if [ "$GENERATED_CRD_FILE_COUNT" -lt 1 ]; then
-		fail_github_release_chart "helmify did not write any CRD files to ${HELMIFY_CHART_DIR}/crds"
+		fail_github_release_chart "Chart generation did not write any CRD files to ${HELMIFY_CHART_DIR}/crds"
 	fi
-	echo "helmify wrote ${GENERATED_CRD_FILE_COUNT} CRD file(s) to ${HELMIFY_CHART_DIR}/crds"
+	echo "Generated ${GENERATED_CRD_FILE_COUNT} CRD file(s) in ${HELMIFY_CHART_DIR}/crds"
 
 	echo "Moving generated chart to ${CHART_DIR}"
 	mv "$HELMIFY_CHART_DIR" "$CHART_DIR"

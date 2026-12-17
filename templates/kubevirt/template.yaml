@@ -1,0 +1,21 @@
+sourceType: gitHubRelease
+repo: https://github.com/kubevirt/kubevirt
+releaseTagPrefix: v
+files:
+  - kubevirt-operator.yaml
+icon: KubeVirt_icon.png
+description: KubeVirt enables the management of traditional virtual machines as pods in a Kubernetes cluster.
+values:
+  image:
+    repository: olcne
+    pullPolicy: IfNotPresent
+  createKubevirt: true
+  kubevirt:
+    certificateRotateStrategy: {}
+    configuration:
+      developerConfiguration:
+        featureGates: []
+      imagePullPolicy: IfNotPresent
+    customizeComponents: {}
+    imagePullPolicy: IfNotPresent
+    workloadUpdateStrategy: {}
